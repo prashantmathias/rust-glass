@@ -21,9 +21,9 @@ use bytemuck::{Pod, Zeroable};
 use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, IMAGE, ImageId, MaskInst, RRECT, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
-const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+pub(crate) const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const MIPS: u32 = 6;
-const PAD: u32 = 32;
+pub(crate) const PAD: u32 = 32;
 /// Adaptive glass measured per frame before the buffers for it grow.
 const FIRST_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
@@ -704,6 +704,13 @@ impl Damage {
                         k += 1;
                         continue;
                     }
+                    Item::External { bounds, hash, .. } => {
+                        let r = bounds.intersect(&screen);
+                        if !r.empty() {
+                            self.mark(&r, hash);
+                        }
+                        continue;
+                    }
                 };
                 for s in &plan.shapes[shapes.start as usize..shapes.end as usize] {
                     let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
@@ -770,6 +777,11 @@ enum Item {
         image: ImageId,
     },
     Glass(u32),
+    External {
+        index: u32,
+        bounds: Px,
+        hash: u64,
+    },
 }
 
 /// A glass element in a pass.
@@ -1039,8 +1051,14 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: &Gpu, output: wgpu::TextureFormat) -> Self {
-        let device = gpu.device.clone();
-        let queue = gpu.queue.clone();
+        Self::new_with_device(gpu.device.clone(), gpu.queue.clone(), output)
+    }
+
+    pub(crate) fn new_with_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        output: wgpu::TextureFormat,
+    ) -> Self {
 
         let common = include_str!("common.wgsl");
         let module = |label: &str, src: String| {
@@ -1837,6 +1855,17 @@ impl Renderer {
                     };
                     pass.glass.push(GlassUse { index, probe, drawn, reads, sharp, lod });
                 }
+                Cmd::External { index, bounds, hash } => {
+                    let r = Px::new(bounds).intersect(&screen);
+                    if r.empty() {
+                        continue;
+                    }
+                    let (drawn, shade) = grid.query(&r);
+                    let level = drawn.saturating_sub(1).max(shade);
+                    grid.mark(&r, level + 1);
+                    grow(level as usize, passes, spare, pass_shapes);
+                    passes[level as usize].items.push(Item::External { index, bounds: r, hash });
+                }
             }
         }
         for (pass, list) in passes.iter_mut().zip(pass_shapes.iter()) {
@@ -1846,7 +1875,7 @@ impl Renderer {
                 match i {
                     Item::Shapes { start, end, .. } => (*start, *end) = (*start + base, *end + base),
                     Item::Large { middle, .. } => *middle += base,
-                    Item::Glass(_) => {}
+                    Item::Glass(_) | Item::External { .. } => {}
                 }
             }
         }
@@ -1929,7 +1958,23 @@ impl Renderer {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
 
+    /// Marks the cached scene texture invalid so the next frame redraws in full.
+    pub(crate) fn invalidate_damage(&mut self) {
+        self.damage.valid = false;
+    }
+
     pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
+        self.render_with(data, target, w, h, |_, _, _| {});
+    }
+
+    pub(crate) fn render_with(
+        &mut self,
+        data: &DrawData,
+        target: &wgpu::TextureView,
+        w: u32,
+        h: u32,
+        mut draw_external: impl FnMut(u32, &mut wgpu::RenderPass<'_>, [u32; 4]),
+    ) {
         self.set_quality(data.quality);
         self.auto.frame(std::time::Instant::now());
         self.ensure_targets(w, h);
@@ -2353,6 +2398,14 @@ impl Renderer {
                                 rp.set_bind_group(1, &lv.glass_group, &[]);
                             }
                             rp.draw(0..10, index..index + 1);
+                        }
+                        Item::External { index, bounds, .. } => {
+                            if !bounds.intersects(area) {
+                                continue;
+                            }
+                            mode = 0;
+                            draw_external(index, &mut rp, [sx, sy, sw, sh]);
+                            rp.set_scissor_rect(sx, sy, sw, sh);
                         }
                     }
                 }
@@ -2827,5 +2880,40 @@ mod tests {
         let p = plan(&d);
         assert_eq!(p.passes.len(), 3);
         assert!(matches!(p.passes[2].items[..], [Item::Glass(1)]));
+    }
+
+    #[test]
+    fn external_draws_interleave_with_glass_passes() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        d.cmds.push(Cmd::External { index: 0, bounds: [0.0, 0.0, 100.0, 100.0], hash: 1 });
+        glass_at(&mut d, 50.0, false);
+        d.cmds.push(Cmd::External { index: 1, bounds: [40.0, 40.0, 60.0, 60.0], hash: 2 });
+        glass_at(&mut d, 50.0, false);
+        let p = plan(&d);
+        assert_eq!(p.passes.len(), 3);
+        assert!(matches!(p.passes[0].items[..], [Item::External { index: 0, .. }]));
+        assert!(matches!(p.passes[1].items[..], [Item::Glass(0), Item::External { index: 1, .. }]));
+        assert!(matches!(p.passes[2].items[..], [Item::Glass(1)]));
+    }
+
+    #[test]
+    fn damage_detects_changed_external_hash() {
+        let screen = Px { x0: 0.0, y0: 0.0, x1: 1024.0, y1: 512.0 };
+        let frame = |hash: u64| {
+            let mut d = DrawData { ppp: 1.0, ..Default::default() };
+            d.cmds.push(Cmd::External { index: 0, bounds: [580.0, 30.0, 620.0, 70.0], hash });
+            glass_at(&mut d, 600.0, true);
+            d
+        };
+        let mut damage = Damage::default();
+        let mut find = |d: &DrawData| {
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen);
+            (!found.is_empty()).then(|| Seen { area: found.bounds(), dirty: damage.dirty.clone() })
+        };
+        let first = find(&frame(1)).unwrap();
+        assert_eq!(first.dirty, [true]);
+        assert!(find(&frame(1)).is_none());
+        let changed = find(&frame(2)).unwrap();
+        assert_eq!(changed.dirty, [true]);
     }
 }

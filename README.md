@@ -171,13 +171,19 @@ cargo run --release -p showcase
 
 Pick a wallpaper in the sidebar, or drop an image on the window to use it. The flags below work for both apps. To render every page to PNG without a window and print timings, run `cargo run --release -p showcase -- --capture captures`. `--bench FILE` writes the frame budget of every page and of a set of interactions, and `--compare BASE HEAD` fails when HEAD is over the limits: 25 percent for the time of all pages, 40 percent for a single page, 60 percent for captured pixels and 15 percent for the other counts.
 
+## egui
+
+The `rust-glass-egui` crate brings Liquid Glass rendering and widgets to `egui` 0.38 on `wgpu` 30 (requires Rust 1.95 or newer). Its `Renderer` interleaves tessellated `egui` meshes with `rust-glass`'s multi-pass backdrop capture, blur, and adaptive probing so glass refracts whatever `egui` draws behind it and standard `egui` widgets draw cleanly on top. It provides `GlassPanel`, `GlassButton`, `GlassToggle`, `GlassSlider`, `GlassSegmented`, `GlassPainterExt`, `apply_theme`, spring animations, adaptive light/dark backdrops, a headless test host, and an optional `winit` runner.
+
+```bash
+cargo run --release -p egui-demo
+```
+
 ## Platforms
 
 - Windows: tested by hand on Vulkan and DirectX 12.
 - macOS (Metal) and Linux (Vulkan): every push runs the tests and renders every page in CI. The renders match Windows except for the text, which uses each platform's own font.
 - Screen readers: tested with Windows UI Automation. VoiceOver and Orca have not been tried yet.
-
-A renderer that draws egui apps with glass widgets is planned, see the [roadmap](https://github.com/MasterKPG/rust-glass/blob/main/ROADMAP.md#egui-integration).
 
 Contributions are not open.
 

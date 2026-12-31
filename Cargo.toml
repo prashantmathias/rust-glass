@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rust-glass", "examples/glass-studio", "examples/showcase", "examples/support"]
+members = ["crates/rust-glass", "crates/rust-glass-egui", "examples/egui-demo", "examples/glass-studio", "examples/showcase", "examples/support"]
 
 [workspace.package]
 version = "0.5.1"

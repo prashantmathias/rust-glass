@@ -149,6 +149,7 @@ pub struct ImageId(pub u32);
 pub(crate) enum Cmd {
     Shapes { start: u32, end: u32, image: ImageId },
     Glass { index: u32, probe: u32 },
+    External { index: u32, bounds: [f32; 4], hash: u64 },
 }
 
 #[derive(Default)]
@@ -906,17 +907,30 @@ impl Painter<'_> {
 
     /// Adds the shapes of `g` and returns its draw.
     fn glass_inst(&mut self, g: &Glass) -> Option<GlassInst> {
-        let s = self.paint.ppp;
+        self.paint.encode_glass(g, self.clip, self.mask, self.opacity)
+    }
+}
+
+impl Paint {
+    /// Encodes `g` into `self.data.gshapes` and returns its [`GlassInst`].
+    pub(crate) fn encode_glass(
+        &mut self,
+        g: &Glass,
+        clip: Rect,
+        mask: u32,
+        opacity: f32,
+    ) -> Option<GlassInst> {
+        let s = self.ppp;
         let m: &Material = &g.material;
         // The setting runs from clear over the preset to fully tinted.
-        let setting = self.paint.glass_tint.clamp(0.0, 1.0);
+        let setting = self.glass_tint.clamp(0.0, 1.0);
         let preset = crate::theme::Theme::DEFAULT_GLASS_TINT;
         let frost = crate::theme::tint_amount(setting) * m.glass_tint_response;
         let more_blur = ((setting - preset) / (1.0 - preset)).max(0.0) * m.glass_tint_response;
         let clear = ((preset - setting) / preset).max(0.0) * m.glass_tint_response;
-        let solid_ui = if self.paint.reduce_transparency { m.glass_tint_response } else { 0.0 };
-        let presence = g.presence * self.opacity;
-        let start = self.paint.data.gshapes.len() as u32;
+        let solid_ui = if self.reduce_transparency { m.glass_tint_response } else { 0.0 };
+        let presence = g.presence * opacity;
+        let start = self.data.gshapes.len() as u32;
         let mut min_half = f32::MAX;
         let bounds = g.bounds();
         // The light of a press covers small controls and is a fainter spot on
@@ -942,7 +956,7 @@ impl Painter<'_> {
             let tint = sh.tint.or(m.tint).unwrap_or(Color::TRANSPARENT);
             // Do not let a missing tint drag neighbours towards black.
             let tint = if tint.a <= 0.0 { m.tint.unwrap_or(Color::WHITE).alpha(0.0) } else { tint };
-            self.paint.data.gshapes.push(GShapeInst {
+            self.data.gshapes.push(GShapeInst {
                 center: [c.x * s, c.y * s],
                 half: [size.x * 0.5 * s, size.y * 0.5 * s],
                 radius: [rad.x * s, rad.y * s],
@@ -965,7 +979,7 @@ impl Painter<'_> {
         let depth = m.depth * k;
         let refraction = m.refraction * k.max(0.35) * presence;
 
-        let d = g.darkness.unwrap_or(self.paint.dark as u32 as f32);
+        let d = g.darkness.unwrap_or(self.dark as u32 as f32);
         let mut lo = lerp(m.light_range.0, m.dark_range.0, d);
         let mut hi = lerp(m.light_range.1, m.dark_range.1, d);
         let mut slope = lerp(m.range_slope.0, m.range_slope.1, d);
@@ -1013,15 +1027,16 @@ impl Painter<'_> {
             false => covered,
         };
         // Stronger edges, except on glass that has no edge at all.
-        let hc = if self.paint.increase_contrast && m.rim > 0.0 { 0.5 } else { 0.0 };
+        let hc = if self.increase_contrast && m.rim > 0.0 { 0.5 } else { 0.0 };
         let c = bounds.center();
+        let px = |r: Rect| [r.min.x * s, r.min.y * s, r.max.x * s, r.max.y * s];
         let inst = GlassInst {
-            bounds: self.px(covered),
-            clip: self.px(self.clip),
+            bounds: px(covered),
+            clip: px(clip),
             tint: [m.sideways, m.corner_dispersion, d, m.tint_follow],
             shape_start: start,
             shape_count: g.shapes.len() as u32,
-            mask: self.mask,
+            mask,
             fuse: g.fuse * s,
             inner_amount: refraction * s,
             inner_height: depth * s,
@@ -1063,6 +1078,43 @@ impl Painter<'_> {
             pad: [0.0; 2],
         };
         Some(inst)
+    }
+
+    /// Encodes `g` directly into `self.data.cmds` (bypassing layers), for
+    /// external renderers that interleave custom draws with glass.
+    pub(crate) fn push_glass_direct(
+        &mut self,
+        g: &Glass,
+        clip: Rect,
+        opacity: f32,
+        stat_key: Option<u64>,
+    ) {
+        if g.presence <= 0.001 || g.shapes.is_empty() || opacity <= 0.001 {
+            return;
+        }
+        let Some(inst) = self.encode_glass(g, clip, 0, opacity) else { return };
+        if inst.shape_count == 0 {
+            return;
+        }
+        let index = self.data.glasses.len() as u32;
+        self.data.glasses.push(inst);
+        let probe = match stat_key.or(g.stat_key) {
+            Some(k) => {
+                let s = self.data.gshapes[inst.shape_start as usize];
+                self.data.probes.push((
+                    k,
+                    [
+                        s.center[0] - s.half[0],
+                        s.center[1] - s.half[1],
+                        s.center[0] + s.half[0],
+                        s.center[1] + s.half[1],
+                    ],
+                ));
+                self.data.probes.len() as u32 - 1
+            }
+            None => u32::MAX,
+        };
+        self.data.cmds.push(Cmd::Glass { index, probe });
     }
 }
 
