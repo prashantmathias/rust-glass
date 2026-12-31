@@ -1,0 +1,11 @@
+[package]
+name = "egui-demo"
+description = "Demo app showing rust-glass-egui Liquid Glass widgets inside egui"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+publish = false
+
+[dependencies]
+rust-glass-egui = { path = "../../crates/rust-glass-egui" }

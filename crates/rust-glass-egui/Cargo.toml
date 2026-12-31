@@ -1,0 +1,24 @@
+[package]
+name = "rust-glass-egui"
+description = "Liquid Glass renderer and widgets for egui, powered by rust-glass"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+keywords = ["gui", "egui", "glass", "wgpu", "liquid-glass"]
+categories = ["gui", "graphics"]
+
+[features]
+default = ["winit"]
+winit = ["dep:egui-winit"]
+
+[dependencies]
+rust-glass = { path = "../rust-glass" }
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+epaint = { version = "0.38", default-features = false, features = ["bytemuck"] }
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+log = "0.4"
+pollster = "1"
+egui-winit = { version = "0.38", optional = true }

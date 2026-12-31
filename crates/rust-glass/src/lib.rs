@@ -48,6 +48,7 @@ pub mod input;
 pub mod material;
 pub mod paint;
 pub mod platform;
+pub mod render;
 pub mod text;
 pub mod theme;
 pub mod ui;
